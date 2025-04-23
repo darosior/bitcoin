@@ -43,6 +43,7 @@ add_executable(bench_bitcoin
   poly1305.cpp
   pool.cpp
   prevector.cpp
+  processtx.cpp
   random.cpp
   readwriteblock.cpp
   rollingbloom.cpp
@@ -70,6 +71,7 @@ target_link_libraries(bench_bitcoin
   core_interface
   test_util
   bitcoin_node
+  secp256k1
   Boost::headers
 )
 

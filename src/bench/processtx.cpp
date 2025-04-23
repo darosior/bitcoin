@@ -1,0 +1,328 @@
+// Copyright (c) 2025 The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <addresstype.h>
+#include <bench/bench.h>
+#include <consensus/merkle.h>
+#include <node/mining_types.h>
+#include <policy/policy.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
+#include <test/util/mining.h>
+#include <test/util/script.h>
+#include <test/util/setup_common.h>
+#include <test/util/transaction_utils.h>
+#include <validation.h>
+
+#include <secp256k1.h>
+
+#include <vector>
+
+//! Dummy secp context necessary cause we overwrite CKey::Sign.
+static secp256k1_context* secp256k1_ctx{nullptr};
+
+/** A hacky nonce function which returns an RFC6979 nonce but will tweak it slightly on every call with the same tx and key (up to 256 calls). */
+extern "C" int nonce_function_yolo(unsigned char *nonce32, const unsigned char *msg32, const unsigned char *key32, const unsigned char *algo16, void *data, unsigned int counter)
+{
+    Assert(secp256k1_nonce_function_rfc6979(nonce32, msg32, key32, algo16, data, counter) == 1);
+    static unsigned char modifier{0};
+    nonce32[31] = modifier++;
+    return 1;
+}
+
+/** Copied from src/key.cpp */
+static bool SigHasLowR(const secp256k1_ecdsa_signature* sig)
+{
+    unsigned char compact_sig[64];
+    secp256k1_ecdsa_signature_serialize_compact(secp256k1_ctx, compact_sig, sig);
+
+    // In DER serialization, all values are interpreted as big-endian, signed integers. The highest bit in the integer indicates
+    // its signed-ness; 0 is positive, 1 is negative. When the value is interpreted as a negative integer, it must be converted
+    // to a positive value by prepending a 0x00 byte so that the highest bit is 0. We can avoid this prepending by ensuring that
+    // our highest bit is always 0, and thus we must check that the first byte is less than 0x80.
+    return compact_sig[0] < 0x80;
+}
+
+/**
+ * Re-define CKey::Sign() to return a different signature when called with the same tx and key. This is achieved by using a
+ * tweaked version nonce function than secp256k1's RC6979.
+ */
+static void SignYOLO(const CKey& key, const uint256 &hash, std::vector<unsigned char>& out_sig)
+{
+    out_sig.resize(CPubKey::SIGNATURE_SIZE);
+    size_t nSigLen = CPubKey::SIGNATURE_SIZE;
+    unsigned char extra_entropy[32] = {0};
+    secp256k1_ecdsa_signature sig;
+    uint32_t counter = 0;
+    Assert(secp256k1_ecdsa_sign(secp256k1_ctx, &sig, hash.begin(), UCharCast(key.begin()), nonce_function_yolo, nullptr) == 1);
+
+    // Grind for low R
+    while (!SigHasLowR(&sig)) {
+        WriteLE32(extra_entropy, ++counter);
+        Assert(secp256k1_ecdsa_sign(secp256k1_ctx, &sig, hash.begin(), UCharCast(key.begin()), nonce_function_yolo, extra_entropy) == 1);
+    }
+    secp256k1_ecdsa_signature_serialize_der(secp256k1_ctx, out_sig.data(), &nSigLen, &sig);
+    out_sig.resize(nSigLen);
+    // Additional verification step to prevent using a potentially corrupted signature
+    secp256k1_pubkey pk;
+    Assert(secp256k1_ec_pubkey_create(secp256k1_ctx, &pk, UCharCast(key.begin())));
+    Assert(secp256k1_ecdsa_verify(secp256k1_context_static, &sig, hash.begin(), &pk));
+}
+
+/**
+ * Benchmark the time it takes to ProcessTransaction() a standard tx spending legacy inputs.
+ *
+ * In this benchmark we are focused on trying to evade caching. Our transaction will spend as many inputs as optimal. It will fail on
+ * a CLEANSTACK check in the very last input to maximize the number of CheckInputScripts() calls. It will have as many signature checks
+ * as possible per input (15). To optimize for space we reuse the same pubkey for each of the 15 checks. We can't reuse signatures, as
+ * they are cached. Therefore we create 15 different signatures for the same pubkey, hence the secp hacks above.
+ */
+static void ProcessTxLegacy(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+    secp256k1_ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    const unsigned input_count{45};
+
+    // To impose a validation burden we have to provide valid signatures. But we can use the same pubkey for each!
+    const auto key{GenerateRandomKey()};
+    const auto pubkey{key.GetPubKey()};
+
+    // Create a first P2SH script with as many sig checks as is standard.
+    const auto redeem_script{CScript() << OP_15 << pubkey << OP_DUP << OP_2DUP << OP_2DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_15 << OP_CHECKMULTISIG};
+    const CScript spk{GetScriptForDestination(ScriptHash(redeem_script))};
+
+    // Create the same P2SH script but make it end with a CLEANSTACK failure.
+    auto unclean_redeem_script{redeem_script};
+    unclean_redeem_script << OP_1;
+    const CScript unclean_spk{GetScriptForDestination(ScriptHash(unclean_redeem_script))};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(50 * COIN / input_count, spk));
+    coinbase_tx->vout[coinbase_tx->vout.size() - 1].scriptPubKey = unclean_spk;
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Create the script to use in all outputs of the attack transaction. A dummy p2wpkh.
+    std::vector<unsigned char> dummy_hash(WITNESS_V0_KEYHASH_SIZE, 0);
+    const auto dummy_p2wpkh{CScript() << OP_0 << dummy_hash};
+    const CTxOut dummy_txo{294, dummy_p2wpkh};
+
+    // Before creating the attack transaction estimate how many outputs we can fit.
+    std::vector<unsigned char> dummy_sig(CPubKey::SIGNATURE_SIZE, 0);
+    const std::vector<unsigned char> redeem_script_ser{redeem_script.begin(), redeem_script.end()};
+    CTxIn dummy_txin;
+    dummy_txin.scriptSig << EMPTY;
+    for (unsigned j{0}; j < MAX_P2SH_SIGOPS; ++j) dummy_txin.scriptSig << dummy_sig;
+    dummy_txin.scriptSig << redeem_script_ser;
+    CMutableTransaction dummy_tx;
+    dummy_tx.vin.resize(input_count, dummy_txin);
+    dummy_tx.vout.push_back(dummy_txo);
+    // +1 because we expect the vout length compact size to be 3 bytes not 1 (so +2) but also we
+    // did not count the unclean redeem script additional byte above (so only +1).
+    const auto available_weight{MAX_STANDARD_TX_WEIGHT - GetTransactionWeight(CTransaction(dummy_tx)) - 1 * WITNESS_SCALE_FACTOR};
+    const auto out_count{available_weight / (GetSerializeSize(dummy_txo) * WITNESS_SCALE_FACTOR)};
+
+    // Create the attack transaction.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.reserve(input_count);
+    for (unsigned i{0}; i < input_count; ++i) {
+        attack_tx.vin.push_back(CTxIn(COutPoint(prev_txid, i)));
+    }
+    attack_tx.vout.resize(out_count, dummy_txo);
+
+    // Create the 15 signatures per input.
+    std::vector<unsigned char> sig;
+    for (unsigned i{0}; i < input_count; ++i) {
+        const auto& script_code{[&] {
+            if (i < input_count - 1) return redeem_script;
+            return unclean_redeem_script;
+        }()};
+        const auto hash{SignatureHash(script_code, attack_tx, i, SIGHASH_ALL, /*dummy*/0, SigVersion::BASE)};
+        attack_tx.vin[i].scriptSig << EMPTY;
+        for (unsigned j{0}; j < MAX_P2SH_SIGOPS; ++j) {
+            SignYOLO(key, hash, sig);
+            sig.push_back((unsigned char)SIGHASH_ALL);
+            attack_tx.vin[i].scriptSig << sig;
+        }
+        std::vector<uint8_t> ser_script{script_code.begin(), script_code.end()};
+        attack_tx.vin[i].scriptSig << ser_script;
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
+/**
+ * Benchmark the time it takes to ProcessTransaction() a standard tx spending legacy inputs.
+ *
+ * In this benchmark we give up on avoiding signature caching to maximize the amount of data hashed in validating the scripts,
+ * which is really the expensive operation here, not the secp verification. To this end we create a single signature per input
+ * and have the redeem script DUP it 15 times. This is otherwise doing the same as the previous benchmark.
+ */
+static void ProcessTxLegacySameSig(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+    secp256k1_ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    const unsigned input_count{MAX_STANDARD_TX_SIGOPS_COST / WITNESS_SCALE_FACTOR / MAX_P2SH_SIGOPS};
+
+    // To impose a validation burden we have to provide valid signatures. But we can use the same pubkey for each!
+    const auto key{GenerateRandomKey()};
+    const auto pubkey{key.GetPubKey()};
+
+    // Create a first P2SH script with as many sig checks as is standard.
+    const auto redeem_script{CScript()
+        << OP_DUP << OP_2DUP << OP_2DUP << OP_3DUP << OP_3DUP << OP_3DUP // Duplicate the signature 15 times
+        << OP_15 << pubkey << OP_DUP << OP_2DUP << OP_2DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_15 << OP_CHECKMULTISIG};
+    const CScript spk{GetScriptForDestination(ScriptHash(redeem_script))};
+
+    // Create the same P2SH script but make it end with a CLEANSTACK failure.
+    auto unclean_redeem_script{redeem_script};
+    unclean_redeem_script << OP_1;
+    const CScript unclean_spk{GetScriptForDestination(ScriptHash(unclean_redeem_script))};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(50 * COIN / input_count, spk));
+    coinbase_tx->vout[coinbase_tx->vout.size() - 1].scriptPubKey = unclean_spk;
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Create the script to use in all outputs of the attack transaction. A dummy p2wpkh.
+    std::vector<unsigned char> dummy_hash(WITNESS_V0_KEYHASH_SIZE, 0);
+    const auto dummy_p2wpkh{CScript() << OP_0 << dummy_hash};
+    const CTxOut dummy_txo{294, dummy_p2wpkh};
+
+    // Before creating the attack transaction estimate how many outputs we can fit.
+    std::vector<unsigned char> dummy_sig(CPubKey::SIGNATURE_SIZE, 0);
+    const std::vector<unsigned char> redeem_script_ser{redeem_script.begin(), redeem_script.end()};
+    CTxIn dummy_txin;
+    dummy_txin.scriptSig << EMPTY << dummy_sig << redeem_script_ser;
+    CMutableTransaction dummy_tx;
+    dummy_tx.vin.resize(input_count, dummy_txin);
+    dummy_tx.vout.push_back(dummy_txo);
+    // +1 because we expect the vout length compact size to be 3 bytes not 1 (so +2) but also we
+    // did not count the unclean redeem script additional byte above (so only +1).
+    const auto available_weight{MAX_STANDARD_TX_WEIGHT - GetTransactionWeight(CTransaction(dummy_tx)) - 1 * WITNESS_SCALE_FACTOR};
+    const auto out_count{available_weight / (GetSerializeSize(dummy_txo) * WITNESS_SCALE_FACTOR)};
+
+    // Create the attack transaction.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.reserve(input_count);
+    for (unsigned i{0}; i < input_count; ++i) {
+        attack_tx.vin.push_back(CTxIn(COutPoint(prev_txid, i)));
+    }
+    attack_tx.vout.resize(out_count, dummy_txo);
+
+    // Create a signature per input.
+    std::vector<unsigned char> sig;
+    for (unsigned i{0}; i < input_count; ++i) {
+        const auto& script_code{[&] {
+            if (i < input_count - 1) return redeem_script;
+            return unclean_redeem_script;
+        }()};
+        std::vector<uint8_t> ser_script{script_code.begin(), script_code.end()};
+        const auto hash{SignatureHash(script_code, attack_tx, i, SIGHASH_ALL, /*dummy*/0, SigVersion::BASE)};
+        Assert(key.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+        attack_tx.vin[i].scriptSig << EMPTY << sig << ser_script;
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
+/**
+ * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input.
+ *
+ * I think the worst case in Taproot is to take advantage of the lifted maximum script size to construct an
+ * almost-4MB script. The longest validation time per op i could come up with was by using RIPEMD160 on a
+ * maximum size stack element. This is an interesting case because it uses a single-input transaction and
+ * therefore cannot be improved by parallel script validation.
+ *
+ * Another interesting fact is how since all the work is in a single input the double call to script validation
+ * on standardness failure in `CheckInputScripts()` becomes quite expensive. With the legacy-multi-inputs version
+ * only the very last input, that is non-standard, would be repeated. Here we fully exploit the 2x calls to `CScriptCheck()`.
+ *
+ * Finally, i wasn't sure i could turn this transaction into a nonstandard-but-consensus-valid transaction,
+ * to avoid the attacker getting marked as `Misbehaving()`. Obviously the CLEANSTACK technique used for legacy
+ * isn't possible here since it's consensus in Segwit. But turns out OP_NOP's are still available in Tapscript
+ * and trigger a standardness failure, so i just add one at the very end of my script.
+ */
+static void ProcessTxTaproot(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    // Create the large Script which requires tons of hash opcodes. Use Ripemd160 as it's the least optimized.
+    std::vector<uint8_t> dummy_max_elem(MAX_SCRIPT_ELEMENT_SIZE, 1);
+    auto attack_script{CScript() << dummy_max_elem << OP_DUP << OP_DUP};
+    const auto ops_batch_count{57'024}; // Maximum that fits.
+    for (int i{0}; i < ops_batch_count; ++i) {
+        attack_script << OP_3DUP << OP_RIPEMD160 << OP_DROP << OP_RIPEMD160 << OP_DROP << OP_RIPEMD160 << OP_DROP;
+    }
+    attack_script << OP_DROP << OP_DROP << OP_NOP10; // Make it consensus valid but non-standard.
+
+    // Create a Taproot with a dummy internal key.
+    XOnlyPubKey nums{ParseHex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0")};
+    TaprootBuilder builder;
+    builder.Add(0, attack_script, TAPROOT_LEAF_TAPSCRIPT);
+    builder.Finalize(nums);
+
+    // Mine the preparation output.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.emplace_back(50 * COIN, GetScriptForDestination(builder.GetOutput()));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Get it to mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Craft the attack tx. We use the smallest standard output possible.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    const auto control_blocks{builder.GetSpendData().scripts.begin()->second};
+    const auto& cb{*control_blocks.begin()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.emplace_back(COutPoint(prev_txid, 0));
+    std::vector<std::vector<unsigned char>> witness_stack;
+    witness_stack.emplace_back(attack_script.begin(), attack_script.end());
+    witness_stack.emplace_back(cb.begin(), cb.end());
+    attack_tx.vin[0].scriptWitness = CScriptWitness{witness_stack};
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<uint8_t>(3));
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
+// About 100ms on my machine.
+BENCHMARK(ProcessTxLegacy);
+// About 1s on my machine.
+BENCHMARK(ProcessTxLegacySameSig);
+// About 330ms on my machine.
+BENCHMARK(ProcessTxTaproot);
