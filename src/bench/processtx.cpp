@@ -278,8 +278,10 @@ static void ProcessTxTaproot(benchmark::Bench& bench)
     std::vector<uint8_t> dummy_max_elem(MAX_SCRIPT_ELEMENT_SIZE, 1);
     auto attack_script{CScript() << dummy_max_elem << OP_DUP << OP_DUP};
     const auto ops_batch_count{57'024}; // Maximum that fits.
+    //const auto hash_op{OP_HASH256};
+    const auto hash_op{OP_RIPEMD160};
     for (int i{0}; i < ops_batch_count; ++i) {
-        attack_script << OP_3DUP << OP_RIPEMD160 << OP_DROP << OP_RIPEMD160 << OP_DROP << OP_RIPEMD160 << OP_DROP;
+        attack_script << OP_3DUP << hash_op << OP_DROP << hash_op << OP_DROP << hash_op << OP_DROP;
     }
     attack_script << OP_DROP << OP_DROP << OP_NOP10; // Make it consensus valid but non-standard.
 
