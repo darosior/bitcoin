@@ -382,6 +382,91 @@ static void ProcessTxP2WSH(benchmark::Bench& bench)
 }
 
 /**
+ * Benchmark the time it takes to ProcessTransaction() a standard tx spending legacy inputs when sighashes are cached.
+ */
+static void ProcessTxLegacyCached(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+    secp256k1_ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+    const unsigned input_count{650};
+
+    // To impose a validation burden we have to provide valid signatures. But we can use the same pubkey for each!
+    const auto key{GenerateRandomKey()};
+    const auto pubkey{key.GetPubKey()};
+
+    // Since the victim is caching sighashes, we might as well use a single sigop per output, which allows us to use
+    // P2PK preparation outputs and therefore save the size of the script in each of the attack tx's inputs.
+    const CScript spk{CScript() << pubkey << OP_CHECKSIG};
+
+    // We still need the last script to result in a CLEANSTACK failure, and we have to use a p2sh for that.
+    auto unclean_redeem_script{CScript() << pubkey << OP_CHECKSIG << OP_1};
+    const CScript unclean_spk{GetScriptForDestination(ScriptHash(unclean_redeem_script))};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(50 * COIN / input_count, spk));
+    coinbase_tx->vout[coinbase_tx->vout.size() - 1].scriptPubKey = unclean_spk;
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Create the script to use in all outputs of the attack transaction. A dummy p2wpkh.
+    std::vector<unsigned char> dummy_hash(WITNESS_V0_KEYHASH_SIZE, 0);
+    const auto dummy_p2wpkh{CScript() << OP_0 << dummy_hash};
+    const CTxOut dummy_txo{294, dummy_p2wpkh};
+
+    // Before creating the attack transaction estimate how many outputs we can fit.
+    std::vector<unsigned char> dummy_sig(CPubKey::SIGNATURE_SIZE, 0);
+    const std::vector<unsigned char> unclean_redeem_script_ser{unclean_redeem_script.begin(), unclean_redeem_script.end()};
+    CTxIn dummy_txin;
+    dummy_txin.scriptSig << dummy_sig;
+    CMutableTransaction dummy_tx;
+    dummy_tx.vin.resize(input_count, dummy_txin);
+    dummy_tx.vin.emplace_back(COutPoint(), CScript() << dummy_sig<< unclean_redeem_script_ser);
+    dummy_tx.vout.push_back(dummy_txo);
+    // +1 because we expect the vout length compact size to be 3 bytes not 1 (so +2).
+    const auto available_weight{MAX_STANDARD_TX_WEIGHT - GetTransactionWeight(CTransaction(dummy_tx)) - 2 * WITNESS_SCALE_FACTOR};
+    const auto out_count{available_weight / (GetSerializeSize(dummy_txo) * WITNESS_SCALE_FACTOR)};
+
+    // Create the attack transaction.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.reserve(input_count);
+    for (unsigned i{0}; i < input_count; ++i) {
+        attack_tx.vin.push_back(CTxIn(COutPoint(prev_txid, i)));
+    }
+    attack_tx.vout.resize(out_count, dummy_txo);
+
+    // Create a valid signature for each input.
+    std::vector<unsigned char> sig;
+    for (unsigned i{0}; i < input_count; ++i) {
+        const auto& script_code{[&] {
+            if (i < input_count - 1) return spk;
+            return unclean_redeem_script;
+        }()};
+        const auto hash{SignatureHash(script_code, attack_tx, i, SIGHASH_ALL, /*dummy*/0, SigVersion::BASE)};
+        Assert(key.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+        attack_tx.vin[i].scriptSig << sig;
+        if (i == input_count - 1) {
+            std::vector<uint8_t> ser_script{script_code.begin(), script_code.end()};
+            attack_tx.vin[i].scriptSig << ser_script;
+        }
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
+/**
  * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input.
  *
  * I think the worst case in Taproot is to take advantage of the lifted maximum script size to construct an
@@ -608,6 +693,8 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
 BENCHMARK(ProcessTxLegacySameSig);
+// About 100ms on my machine.
+BENCHMARK(ProcessTxLegacyCached);
 // About 33ms on my machine.
 BENCHMARK(ProcessTxP2WSH);
 // About 330ms on my machine.
