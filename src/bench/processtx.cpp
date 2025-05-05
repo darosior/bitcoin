@@ -70,6 +70,24 @@ static void SignYOLO(const CKey& key, const uint256 &hash, std::vector<unsigned 
     Assert(secp256k1_ecdsa_verify(secp256k1_context_static, &sig, hash.begin(), &pk));
 }
 
+/** Create a SIGHASH_DEFAULT Tapscript signature with provided aux data. Ported from src/script/sign. */
+static void CreateTapSig(const CMutableTransaction& tx, const PrecomputedTransactionData& tx_data, const int input_idx, const CKey& key, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256& leaf_hash, const uint256& aux)
+{
+    assert(tx_data.m_bip341_taproot_ready && tx_data.m_spent_outputs_ready);
+
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false; // Only support annex-less signing.
+    execdata.m_codeseparator_pos_init = true;
+    execdata.m_codeseparator_pos = 0xFFFFFFFF; // Only support non-OP_CODESEPARATOR signing.
+    execdata.m_tapleaf_hash_init = true;
+    execdata.m_tapleaf_hash = leaf_hash;
+    uint256 hash;
+    assert(SignatureHashSchnorr(hash, execdata, tx, input_idx, SIGHASH_DEFAULT, SigVersion::TAPSCRIPT, tx_data, MissingDataBehavior::FAIL));
+    sig.resize(64);
+    assert(key.SignSchnorr(hash, sig, /* merkle_root = */nullptr, aux));
+}
+
 /**
  * Benchmark the time it takes to ProcessTransaction() a standard tx spending legacy inputs.
  *
@@ -378,6 +396,99 @@ static void ProcessTxTaprootRoll(benchmark::Bench& bench)
     });
 }
 
+/**
+ * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input
+ * with OP_CHECKSIGs. Note the hashing incurred on a node for a Tapscript sighash is only less than half the
+ * amount of data we can hash on the stack with a maximum sized element, so we try to also maximize the signature
+ * validation cost.
+ */
+static void ProcessTxTaprootSig(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    const auto key{GenerateRandomKey()};
+    const XOnlyPubKey pubkey{key.GetPubKey()};
+    FillableSigningProvider keystore;
+    keystore.AddKey(key);
+
+    // Create the Tapscript which requires a maximum amount of validation incurred by only CHECKSIG. This
+    // maximizes both sig validation and sighash calculation. We can only escape the valid sig cache for
+    // the first 997 signatures due to the stack size constraint. We reuse the last (998th) signature for
+    // all the other checks. The number of checks is limited by the budget, which we maximize by padding the
+    // leaf script to achieve almost 8000 checks (not quite due to non-witness tx data).
+    const auto max_sigs{MAX_STANDARD_TX_WEIGHT / VALIDATION_WEIGHT_PER_SIGOP_PASSED - 5};
+    auto attack_script{CScript() << pubkey};
+    for (int i{0}; i < max_sigs; ++i) {
+        if (i < MAX_STACK_SIZE - 3) {
+            // For the first 997 signatures, consume the sig while saving the pubkey for the next check.
+            attack_script << OP_TUCK << OP_CHECKSIGVERIFY;
+        } else if (i < max_sigs - 1) {
+            // For all other but the last sig check, dup both the sig and the pubkey.
+            attack_script << OP_2DUP << OP_CHECKSIGVERIFY;
+        } else {
+            // For the last check consume the last sig,pk pair.
+            attack_script << OP_CHECKSIGVERIFY;
+        }
+    }
+
+    // Pad the leaf script to make sure we have enough budget for our sig checks. Inefficient and approximate but will do.
+    const auto target_script_size{MAX_STANDARD_TX_WEIGHT - (8 + 1 + 41 + 1 + 8 + 6) * WITNESS_SCALE_FACTOR - 65 * (MAX_STACK_SIZE - 2) - 44 - 2};
+    while (true) {
+        const std::vector<uint8_t> ser{attack_script.begin(), attack_script.end()};
+        if (ser.size() + 2 > target_script_size) break;
+        attack_script << OP_1 << OP_DROP;
+    }
+    attack_script << OP_1 << OP_NOP10;
+
+    // Create a Taproot with a dummy internal key.
+    XOnlyPubKey nums{ParseHex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0")};
+    TaprootBuilder builder;
+    builder.Add(0, attack_script, TAPROOT_LEAF_TAPSCRIPT);
+    builder.Finalize(nums);
+
+    // Mine the preparation output.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.emplace_back(50 * COIN, GetScriptForDestination(builder.GetOutput()));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Get it to mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Craft the attack tx. We use the smallest standard output possible. We use a custom Schnorr signing
+    // utility to make sure signatures differ (through the aux data) to evade the valid sig cache.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    const auto spend_data{builder.GetSpendData()};
+    const auto control_blocks{spend_data.scripts.begin()->second};
+    const auto& cb{*control_blocks.begin()};
+    const std::vector<uint8_t> leaf_script{attack_script.begin(), attack_script.end()};
+    const uint256 leaf_hash{ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, leaf_script)};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.emplace_back(COutPoint(prev_txid, 0));
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<uint8_t>(3));
+    PrecomputedTransactionData tx_data;
+    tx_data.Init(attack_tx, {coinbase_tx->vout[0]}, /* force = */true);
+    arith_uint256 aux_data{0};
+    std::vector<std::vector<unsigned char>> witness_stack;
+    for (int i{0}; i < MAX_STACK_SIZE - 2; ++i) {
+        std::vector<uint8_t> sig;
+        CreateTapSig(attack_tx, tx_data, 0, key, sig, pubkey, leaf_hash, ArithToUint256(aux_data++));
+        witness_stack.emplace_back(std::move(sig));
+    }
+    witness_stack.emplace_back(attack_script.begin(), attack_script.end());
+    witness_stack.emplace_back(cb.begin(), cb.end());
+    attack_tx.vin[0].scriptWitness = CScriptWitness{witness_stack};
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
 // About 100ms on my machine.
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
@@ -386,3 +497,5 @@ BENCHMARK(ProcessTxLegacySameSig);
 BENCHMARK(ProcessTxTaproot);
 // About 200ms on my machine.
 BENCHMARK(ProcessTxTaprootRoll);
+// About 20ms on my machine. (With high variance with 15 and 25).
+BENCHMARK(ProcessTxTaprootSig);
