@@ -322,9 +322,67 @@ static void ProcessTxTaproot(benchmark::Bench& bench)
     });
 }
 
+/**
+ * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input
+ * with OP_ROLLs.
+ */
+static void ProcessTxTaprootRoll(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    // Create the large Script which requires tons of OP_ROLLs. First create a max sized stack. OP_ROLL the bottom
+    // element as many times as possible and then DROP most of the stack to pass the consensus-CLEANSTACK. Finally
+    // append an OP_NOP to make it non-standard.
+    auto attack_script{CScript() << OP_1 << OP_DUP << OP_2DUP};
+    for (int i{0}; i < 331; ++i) attack_script << OP_3DUP;
+    attack_script << OP_DUP << 998 << OP_SWAP;
+    const auto ops_batch_count{132'786}; // Maximum that fits.
+    for (int i{0}; i < ops_batch_count; ++i) attack_script << OP_SWAP << OP_DUP << OP_ROLL;
+    for (int i{0}; i < 998; ++i) attack_script << OP_DROP;
+    attack_script << OP_NOP10;
+
+    // Create a Taproot with a dummy internal key.
+    XOnlyPubKey nums{ParseHex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0")};
+    TaprootBuilder builder;
+    builder.Add(0, attack_script, TAPROOT_LEAF_TAPSCRIPT);
+    builder.Finalize(nums);
+
+    // Mine the preparation output.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.emplace_back(50 * COIN, GetScriptForDestination(builder.GetOutput()));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Get it to mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Craft the attack tx. We use the smallest standard output possible.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    const auto control_blocks{builder.GetSpendData().scripts.begin()->second};
+    const auto& cb{*control_blocks.begin()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.emplace_back(COutPoint(prev_txid, 0));
+    std::vector<std::vector<unsigned char>> witness_stack;
+    witness_stack.emplace_back(attack_script.begin(), attack_script.end());
+    witness_stack.emplace_back(cb.begin(), cb.end());
+    attack_tx.vin[0].scriptWitness = CScriptWitness{witness_stack};
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<uint8_t>(3));
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
 // About 100ms on my machine.
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
 BENCHMARK(ProcessTxLegacySameSig);
 // About 330ms on my machine.
 BENCHMARK(ProcessTxTaproot);
+// About 200ms on my machine.
+BENCHMARK(ProcessTxTaprootRoll);
