@@ -271,6 +271,115 @@ static void ProcessTxLegacySameSig(benchmark::Bench& bench)
     });
 }
 
+/** Benchmark a transaction spending p2wsh outputs. We try to exploit the witnessScript re-hashing. */
+static void ProcessTxP2WSH(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    // By standardness we need to provide valid signatures to trigger a sighash computation.
+    const auto key{GenerateRandomKey()};
+    const auto pubkey{key.GetPubKey()};
+
+    // A witness script which maximizes the number of signature operations subject to the limitation on the number
+    // of opcodes (201), the maximum size of a witness script (3600) and the maximum size of the witness stack (100).
+    // We also need to take into consideration the maximum standard tx size: it's not the optimal thing to just have
+    // a stack full of 71-byte sigs. It's better to use 1 opcode from our budget to duplicate it 3 times. Note also
+    // we can't use minimal size signatures as they need to be valid.
+    // The solution taken here was not formally analyzed to be the absolute worst case, but should be fairly close. We
+    // use CHECKMULTISIGs for the highest sigops / op ratio. We duplicate a single signature provided on the stack as
+    // needed. This results in 125 signature checks, each requiring to hash the whole 3600 bytes witness script. This
+    // is 450KB hashed per input, and 104 of them fit in a standard tx: that's 46.8MB hashed per tx.
+    auto witness_script{CScript()};
+    for (int i{0}; i < 6; ++i) {
+        // From a stack of <<> <sig>> get a copy <<> {<sig>}*20> on top.
+        witness_script << OP_2DUP << OP_DUP << OP_2DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_DUP;
+        // Execute a CMS using those 20 sigs, resetting the stack to <<> <sig>>. To not run into the witness script size
+        // limit we 3DUP the last 3 pubkeys.
+        witness_script << 20;
+        for (int j{0}; j < 14; ++j) witness_script << pubkey;
+        witness_script << OP_3DUP << OP_3DUP << 20 << OP_CHECKMULTISIGVERIFY;
+    }
+    // Create as large a multisig as possible before running into the 201 opcodes limit. That's a 5-of-5.
+    witness_script << OP_DUP << OP_2DUP << OP_DUP << 5;
+    for (int i{0}; i < 5; ++i) witness_script << pubkey; // space isn't the binding constraint.
+    witness_script << 5 << OP_CHECKMULTISIGVERIFY;
+
+    // Finish with an element that cast to true that is as large as possible. We assume a PUSHDATA2
+    // push because i calculated the script size by hand first.
+    Assert(ToByteVector(witness_script).size() < MAX_STANDARD_P2WSH_SCRIPT_SIZE);
+    const auto elem_size{MAX_STANDARD_P2WSH_SCRIPT_SIZE - ToByteVector(witness_script).size() - 3};
+    const std::vector<uint8_t> large_true_elem(elem_size, 1);
+    witness_script << large_true_elem;
+    Assert(ToByteVector(witness_script).size() == MAX_STANDARD_P2WSH_SCRIPT_SIZE);
+    const CScript spk{GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
+
+    // Construct a dummy witness which satisfies the above script. This is used for size calculations.
+    std::vector<uint8_t> dummy_sig(71);
+    std::vector<std::vector<unsigned char>> witness_stack;
+    witness_stack.push_back({});
+    witness_stack.push_back(dummy_sig);
+    witness_stack.push_back(ToByteVector(witness_script));
+    CScriptWitness witness{witness_stack};
+
+    // Create the attack transaction with the smallest output and with as many inputs as is standard.
+    CMutableTransaction attack_tx;
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN);
+    while (true) {
+        attack_tx.vin.emplace_back();
+        attack_tx.vin.back().scriptWitness = witness;
+        if (GetTransactionWeight(CTransaction(attack_tx)) > MAX_STANDARD_TX_WEIGHT) {
+            attack_tx.vin.pop_back();
+            break;
+        }
+    }
+    const auto input_count{attack_tx.vin.size()};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    const auto coin_value{50 * COIN / input_count};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(coin_value, spk));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Link the inputs of the attack transaction to the created outputs.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    for (uint32_t i{0}; i < input_count; ++i) {
+        attack_tx.vin[i].prevout = COutPoint(prev_txid, i);
+    }
+
+    // Rewrite the witness for each input with valid signatures.
+    std::vector<uint8_t> sig;
+    for (uint32_t i{0}; i < input_count; ++i) {
+        // Create a signature for this input.
+        const auto hash{SignatureHash(witness_script, attack_tx, i, SIGHASH_ALL, coin_value, SigVersion::WITNESS_V0)};
+        Assert(key.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+
+        // Re-create the witness with the correct signature. If this is the last input
+        // of the transaction make it fail with a CLEANSTACK error.
+        std::vector<std::vector<unsigned char>> witness_stack;
+        if (i == input_count - 1) {
+            witness_stack.push_back({});
+        }
+        witness_stack.push_back({});
+        witness_stack.push_back(sig);
+        witness_stack.push_back(ToByteVector(witness_script));
+        attack_tx.vin[i].scriptWitness = CScriptWitness{witness_stack};
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+    });
+}
+
 /**
  * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input.
  *
@@ -493,6 +602,8 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
 BENCHMARK(ProcessTxLegacySameSig);
+// About 33ms on my machine.
+BENCHMARK(ProcessTxP2WSH);
 // About 330ms on my machine.
 BENCHMARK(ProcessTxTaproot);
 // About 200ms on my machine.
