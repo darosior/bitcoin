@@ -8,6 +8,7 @@
 #include <node/mining_types.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
+#include <script/interpreter.h>
 #include <script/script.h>
 #include <test/util/mining.h>
 #include <test/util/script.h>
@@ -559,7 +560,8 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
     auto block{PrepareBlock(test_setup->m_node, {})};
     auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
     coinbase_tx->vout.clear();
-    coinbase_tx->vout.emplace_back(50 * COIN, GetScriptForDestination(builder.GetOutput()));
+    const auto spk{GetScriptForDestination(builder.GetOutput())};
+    coinbase_tx->vout.emplace_back(50 * COIN, spk);
     block->hashMerkleRoot = BlockMerkleRoot(*block);
     assert(!MineBlock(test_setup->m_node, block).IsNull());
 
@@ -593,8 +595,12 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
     // Measure how long it takes to process the transaction.
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
+    const auto checker{GenericTransactionSignatureChecker(&attack_tx, 0, 50 * COIN, tx_data, MissingDataBehavior::ASSERT_FAIL)};
     bench.run([&] {
+        // Comment this line and uncomment below to benchmark VerifyScript in isolation.
         (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+
+        // (void)VerifyScript(tx->vin[0].scriptSig, spk, &tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker);
     });
 }
 
