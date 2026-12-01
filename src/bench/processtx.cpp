@@ -488,16 +488,14 @@ static void ProcessTxLegacyCached(benchmark::Bench& bench)
  * isn't possible here since it's consensus in Segwit. But turns out OP_NOP's are still available in Tapscript
  * and trigger a standardness failure, so i just add one at the very end of my script.
  */
-static void ProcessTxTaproot(benchmark::Bench& bench)
+static void ProcessTxTaproot(benchmark::Bench& bench, opcodetype hash_op)
 {
     auto test_setup{MakeNoLogFileContext<TestingSetup>()};
 
-    // Create the large Script which requires tons of hash opcodes. Use Ripemd160 as it's the least optimized.
+    // Create the large Script which requires tons of hash opcodes, given by hash_op.
     std::vector<uint8_t> dummy_max_elem(MAX_SCRIPT_ELEMENT_SIZE, 1);
     auto attack_script{CScript() << dummy_max_elem << OP_DUP << OP_DUP};
     const auto ops_batch_count{57'024}; // Maximum that fits.
-    //const auto hash_op{OP_HASH256};
-    const auto hash_op{OP_RIPEMD160};
     for (int i{0}; i < ops_batch_count; ++i) {
         attack_script << OP_3DUP << hash_op << OP_DROP << hash_op << OP_DROP << hash_op << OP_DROP;
     }
@@ -539,6 +537,18 @@ static void ProcessTxTaproot(benchmark::Bench& bench)
         const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
         Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
+}
+
+/** Benchmark ProcessTxTaproot() hashing with RIPEMD160, as it's the least optimized hash. */
+static void ProcessTxTaprootRipemd160(benchmark::Bench& bench)
+{
+    ProcessTxTaproot(bench, OP_RIPEMD160);
+}
+
+/** Benchmark ProcessTxTaproot() hashing with HASH256. */
+static void ProcessTxTaprootHash256(benchmark::Bench& bench)
+{
+    ProcessTxTaproot(bench, OP_HASH256);
 }
 
 /**
@@ -995,7 +1005,8 @@ BENCHMARK(ProcessTxLegacyCached);
 // About 33ms on my machine.
 BENCHMARK(ProcessTxP2WSH);
 // About 330ms on my machine.
-BENCHMARK(ProcessTxTaproot);
+BENCHMARK(ProcessTxTaprootRipemd160);
+BENCHMARK(ProcessTxTaprootHash256);
 // About 200ms on my machine.
 BENCHMARK(ProcessTxTaprootRoll);
 // About 20ms on my machine. (With high variance with 15 and 25).
