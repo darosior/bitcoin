@@ -552,6 +552,67 @@ static void ProcessTxTaprootHash256(benchmark::Bench& bench)
 }
 
 /**
+ * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input that casts
+ * a maximum size stack element to a bool as many times as possible. In Tapscript OP_IF and OP_NOTIF only accept an
+ * empty or a 1 argument, so OP_IFDUP and OP_VERIFY are the only opcodes that scan an arbitrary element. The element
+ * only has a 1 in its last byte, so every cast scans all of it.
+ */
+static void ProcessTxTaprootCastToBool(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    // Create the large Script. A max sized element which is true only because of its last byte. Each cycle pushes 999
+    // copies of it with OP_IFDUP, which casts each one, and then casts all of them with OP_VERIFY. That keeps the
+    // stack at 1000 elements, the limit.
+    std::vector<uint8_t> max_elem(MAX_SCRIPT_ELEMENT_SIZE, 0);
+    max_elem.back() = 1;
+    auto attack_script{CScript() << max_elem};
+    const auto cycle_count{199}; // Maximum that fits.
+    for (int i{0}; i < cycle_count; ++i) {
+        for (int j{0}; j < 999; ++j) attack_script << OP_IFDUP;
+        for (int j{0}; j < 999; ++j) attack_script << OP_VERIFY;
+    }
+    attack_script << OP_NOP10; // Make it consensus valid but non-standard.
+
+    // Create a Taproot with a dummy internal key.
+    XOnlyPubKey nums{ParseHex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0")};
+    TaprootBuilder builder;
+    builder.Add(0, attack_script, TAPROOT_LEAF_TAPSCRIPT);
+    builder.Finalize(nums);
+
+    // Mine the preparation output.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.emplace_back(50 * COIN, GetScriptForDestination(builder.GetOutput()));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Get it to mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Craft the attack tx. We use the smallest standard output possible.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    const auto control_blocks{builder.GetSpendData().scripts.begin()->second};
+    const auto& cb{*control_blocks.begin()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.emplace_back(COutPoint(prev_txid, 0));
+    std::vector<std::vector<unsigned char>> witness_stack;
+    witness_stack.emplace_back(attack_script.begin(), attack_script.end());
+    witness_stack.emplace_back(cb.begin(), cb.end());
+    attack_tx.vin[0].scriptWitness = CScriptWitness{witness_stack};
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<uint8_t>(3));
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
+    });
+}
+
+/**
  * Benchmark the maximum time it takes to ProcessTransaction() a standard tx spending a massive Taproot input
  * with OP_ROLLs.
  */
@@ -1009,6 +1070,7 @@ BENCHMARK(ProcessTxTaprootRipemd160);
 BENCHMARK(ProcessTxTaprootHash256);
 // About 200ms on my machine.
 BENCHMARK(ProcessTxTaprootRoll);
+BENCHMARK(ProcessTxTaprootCastToBool);
 // About 20ms on my machine. (With high variance with 15 and 25).
 BENCHMARK(ProcessTxTaprootSig);
 BENCHMARK(ProcessTxANT);
