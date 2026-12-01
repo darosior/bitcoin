@@ -696,6 +696,123 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
     });
 }
 
+/**
+ * Benchmark a transaction spending p2wsh outputs whose multisigs check signatures that fail. Failed signature checks are
+ * not cached, so each of them costs a sighash over the whole witness script and a failed ECDSA verification.
+ */
+static void ProcessTxP2WSHCMS(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    // We can only sign with this key. The other keys are copies of an unrelated one, so the signature fails against them.
+    const auto key{GenerateRandomKey()};
+    const auto pubkey{key.GetPubKey()};
+    const auto other_pubkey{GenerateRandomKey().GetPubKey()};
+
+    // Each 20-of-20 CMS pops its dummy and its single signature from below the keys. OP_2DUP copies the <<> <sig>> base
+    // for it, so the base is still there for the next round. The signer's key is pushed right above the signature count,
+    // so it is the last key checked: the signature fails against the 19 other keys before matching. Those keys are pushed
+    // 3 at a time and then copied with OP_3DUP. That costs one opcode per 3 keys instead of a 34-byte push per key.
+    auto witness_script{CScript()};
+    for (int i{0}; i < 6; ++i) {
+        witness_script << OP_2DUP << 1 << pubkey;
+        for (int j{0}; j < 3; ++j) witness_script << other_pubkey;
+        for (int j{0}; j < 5; ++j) witness_script << OP_3DUP;
+        witness_script << other_pubkey << 20 << OP_CHECKMULTISIGVERIFY;
+    }
+    // The opcodes left over, after the rounds and the padding below, go to one more 9-of-9. Its keys are pushed.
+    witness_script << OP_2DUP << 1 << pubkey;
+    for (int j{0}; j < 8; ++j) witness_script << other_pubkey;
+    witness_script << 9 << OP_CHECKMULTISIGVERIFY;
+    // The last 20-of-20 consumes the base itself.
+    witness_script << 1 << pubkey;
+    for (int j{0}; j < 3; ++j) witness_script << other_pubkey;
+    for (int j{0}; j < 5; ++j) witness_script << OP_3DUP;
+    witness_script << other_pubkey << 20 << OP_CHECKMULTISIGVERIFY;
+
+    // Pad the script to its maximum size with data in a branch that is never executed. Each push is at most 520 bytes,
+    // and keep 2 bytes for the OP_ENDIF and OP_1 at the end. The remaining room is then filled with at most two pushes.
+    witness_script << OP_0 << OP_IF;
+    while (MAX_STANDARD_P2WSH_SCRIPT_SIZE - ToByteVector(witness_script).size() - 2 >= 523 + 259) {
+        witness_script << std::vector<uint8_t>(520, 1);
+    }
+    auto room{MAX_STANDARD_P2WSH_SCRIPT_SIZE - ToByteVector(witness_script).size() - 2};
+    if (room > 522) {
+        witness_script << std::vector<uint8_t>(256, 1);
+        room -= 259;
+    }
+    witness_script << std::vector<uint8_t>(room - 3, 1) << OP_ENDIF << OP_1;
+    Assert(ToByteVector(witness_script).size() == MAX_STANDARD_P2WSH_SCRIPT_SIZE);
+    const CScript spk{GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
+
+    // Construct a dummy witness which satisfies the above script. This is used for size calculations.
+    std::vector<uint8_t> dummy_sig(71);
+    std::vector<std::vector<unsigned char>> witness_stack;
+    witness_stack.push_back({});
+    witness_stack.push_back(dummy_sig);
+    witness_stack.push_back(ToByteVector(witness_script));
+    CScriptWitness witness{witness_stack};
+
+    // Create the attack transaction with the smallest output and with as many inputs as is standard.
+    CMutableTransaction attack_tx;
+    attack_tx.vout.emplace_back(0, CScript() << OP_RETURN);
+    while (true) {
+        attack_tx.vin.emplace_back();
+        attack_tx.vin.back().scriptWitness = witness;
+        if (GetTransactionWeight(CTransaction(attack_tx)) > MAX_STANDARD_TX_WEIGHT) {
+            attack_tx.vin.pop_back();
+            break;
+        }
+    }
+    const auto input_count{attack_tx.vin.size()};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    const auto coin_value{50 * COIN / input_count};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(coin_value, spk));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Link the inputs of the attack transaction to the created outputs.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    for (uint32_t i{0}; i < input_count; ++i) {
+        attack_tx.vin[i].prevout = COutPoint(prev_txid, i);
+    }
+
+    // Rewrite the witness for each input with a valid signature by the signer's key.
+    std::vector<uint8_t> sig;
+    for (uint32_t i{0}; i < input_count; ++i) {
+        // Create a signature for this input.
+        const auto hash{SignatureHash(witness_script, attack_tx, i, SIGHASH_ALL, coin_value, SigVersion::WITNESS_V0)};
+        Assert(key.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+
+        // Re-create the witness with the correct signature. If this is the last input
+        // of the transaction make it fail with a CLEANSTACK error.
+        std::vector<std::vector<unsigned char>> witness_stack;
+        if (i == input_count - 1) {
+            witness_stack.push_back({});
+        }
+        witness_stack.push_back({});
+        witness_stack.push_back(sig);
+        witness_stack.push_back(ToByteVector(witness_script));
+        attack_tx.vin[i].scriptWitness = CScriptWitness{witness_stack};
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
+    });
+}
+
 // About 100ms on my machine.
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
@@ -710,3 +827,4 @@ BENCHMARK(ProcessTxTaproot);
 BENCHMARK(ProcessTxTaprootRoll);
 // About 20ms on my machine. (With high variance with 15 and 25).
 BENCHMARK(ProcessTxTaprootSig);
+BENCHMARK(ProcessTxP2WSHCMS);
