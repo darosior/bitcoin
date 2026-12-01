@@ -894,6 +894,98 @@ static void ProcessTxP2WSHCMS(benchmark::Bench& bench)
     });
 }
 
+/**
+ * Benchmark the time it takes to ProcessTransaction() a standard tx spending legacy P2SH inputs whose multisigs check
+ * signatures that fail. Failed signature checks are not cached, so each one costs an ECDSA verification.
+ */
+static void ProcessTxLegacyP2SHCMS(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+    secp256k1_ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
+
+    // The signer's key is pushed right above the signature count, so it is the last key checked: the signature fails
+    // against the 14 other keys before it matches.
+    const auto signer{GenerateRandomKey()};
+    const auto signer_pubkey{signer.GetPubKey()};
+    const auto other_pubkey{GenerateRandomKey().GetPubKey()};
+
+    // The redeem script of a P2SH input can have at most MAX_P2SH_SIGOPS sigops, so it is a single 15-of-15 multisig.
+    // Its 14 other keys are copied from one push with OP_DUP, OP_2DUP and OP_3DUP, which keeps the script under 520 bytes.
+    const auto redeem_script{CScript()
+        << OP_1 << signer_pubkey << other_pubkey
+        << OP_DUP << OP_2DUP << OP_3DUP << OP_3DUP << OP_3DUP << OP_DUP
+        << OP_15 << OP_CHECKMULTISIGVERIFY << OP_1};
+    const CScript spk{GetScriptForDestination(ScriptHash(redeem_script))};
+
+    // The last input has an extra OP_1 in its redeem script, which fails with a CLEANSTACK error.
+    auto unclean_redeem_script{redeem_script};
+    unclean_redeem_script << OP_1;
+    const CScript unclean_spk{GetScriptForDestination(ScriptHash(unclean_redeem_script))};
+
+    // BIP54 limits the legacy sigops of a transaction to MAX_TX_LEGACY_SIGOPS, and each input has MAX_P2SH_SIGOPS.
+    const unsigned input_count{MAX_TX_LEGACY_SIGOPS / MAX_P2SH_SIGOPS};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(50 * COIN / input_count, spk));
+    coinbase_tx->vout[coinbase_tx->vout.size() - 1].scriptPubKey = unclean_spk;
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // Create the script to use in all outputs of the attack transaction. A dummy p2wpkh.
+    std::vector<unsigned char> dummy_hash(WITNESS_V0_KEYHASH_SIZE, 0);
+    const auto dummy_p2wpkh{CScript() << OP_0 << dummy_hash};
+    const CTxOut dummy_txo{294, dummy_p2wpkh};
+
+    // Before creating the attack transaction estimate how many outputs we can fit: every legacy sighash hashes them.
+    std::vector<unsigned char> dummy_sig(CPubKey::SIGNATURE_SIZE, 0);
+    const std::vector<unsigned char> redeem_script_ser{redeem_script.begin(), redeem_script.end()};
+    CTxIn dummy_txin;
+    dummy_txin.scriptSig << EMPTY << dummy_sig << redeem_script_ser;
+    CMutableTransaction dummy_tx;
+    dummy_tx.vin.resize(input_count, dummy_txin);
+    dummy_tx.vout.push_back(dummy_txo);
+    // The unclean redeem script is one byte longer.
+    const auto available_weight{MAX_STANDARD_TX_WEIGHT - GetTransactionWeight(CTransaction(dummy_tx)) - 1 * WITNESS_SCALE_FACTOR};
+    const auto out_count{available_weight / (GetSerializeSize(dummy_txo) * WITNESS_SCALE_FACTOR)};
+
+    // Create the attack transaction.
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    CMutableTransaction attack_tx;
+    attack_tx.vin.reserve(input_count);
+    for (unsigned i{0}; i < input_count; ++i) {
+        attack_tx.vin.push_back(CTxIn(COutPoint(prev_txid, i)));
+    }
+    attack_tx.vout.resize(out_count, dummy_txo);
+
+    // Create a signature per input, by the signer's key, and the scriptSig with the redeem script.
+    std::vector<unsigned char> sig;
+    for (unsigned i{0}; i < input_count; ++i) {
+        const auto& script_code{[&] {
+            if (i < input_count - 1) return redeem_script;
+            return unclean_redeem_script;
+        }()};
+        std::vector<uint8_t> ser_script{script_code.begin(), script_code.end()};
+        const auto hash{SignatureHash(script_code, attack_tx, i, SIGHASH_ALL, /*dummy*/0, SigVersion::BASE)};
+        Assert(signer.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+        attack_tx.vin[i].scriptSig << EMPTY << sig << ser_script;
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
+    });
+}
+
 // About 100ms on my machine.
 BENCHMARK(ProcessTxLegacy);
 // About 1s on my machine.
@@ -910,3 +1002,4 @@ BENCHMARK(ProcessTxTaprootRoll);
 BENCHMARK(ProcessTxTaprootSig);
 BENCHMARK(ProcessTxANT);
 BENCHMARK(ProcessTxP2WSHCMS);
+BENCHMARK(ProcessTxLegacyP2SHCMS);
