@@ -697,6 +697,86 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
 }
 
 /**
+ * Benchmark the attack transaction from ANT-2026-767XCFSV. It spends 114 p2wsh outputs, each with 7 multisigs. In each
+ * multisig the signer's key is checked last, so the signature fails 19 times before it matches. The last check of the
+ * last input is broken, so the transaction is rejected at the end of its script.
+ */
+static void ProcessTxANT(benchmark::Bench& bench)
+{
+    auto test_setup{MakeNoLogFileContext<TestingSetup>()};
+
+    const auto signer{GenerateRandomKey()};
+    const auto signer_pubkey{signer.GetPubKey()};
+    const auto other_pubkey{GenerateRandomKey().GetPubKey()};
+
+    // Each 20-of-20 multisig pushes the signer's key first, so it is the last key checked. The other key is pushed
+    // once, then copied with OP_DUP, OP_2DUP and OP_3DUP to get 19 copies.
+    auto witness_script{CScript()};
+    for (int i{0}; i < 7; ++i) {
+        witness_script << 1 << signer_pubkey << other_pubkey << OP_DUP << OP_2DUP;
+        for (int j{0}; j < 5; ++j) witness_script << OP_3DUP;
+        witness_script << 20 << OP_CHECKMULTISIGVERIFY;
+    }
+    witness_script << 1;
+    const CScript spk{GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
+
+    // 114 inputs: 114 * 7 * 20 = 15,960 sigops, under MAX_STANDARD_TX_SIGOPS_COST.
+    const size_t input_count{114};
+    const CAmount coin_value{50 * COIN / static_cast<CAmount>(input_count)};
+    const CAmount fee{10'000};
+
+    // Mine enough output to cover the number of inputs in the attack tx.
+    auto block{PrepareBlock(test_setup->m_node, {})};
+    auto coinbase_tx{(CMutableTransaction*)block->vtx[0].get()};
+    coinbase_tx->vout.clear();
+    coinbase_tx->vout.resize(input_count, CTxOut(coin_value, spk));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    assert(!MineBlock(test_setup->m_node, block).IsNull());
+
+    // Make the outputs mature.
+    for (int i{0}; i < 99; ++i) Assert(!MineBlock(test_setup->m_node, {}).IsNull());
+
+    // One output back to the script, and the inputs linked to the created outputs.
+    CMutableTransaction attack_tx;
+    attack_tx.vout.emplace_back(coin_value * static_cast<CAmount>(input_count) - fee, spk);
+    const auto prev_txid{block->vtx[0]->GetHash()};
+    for (uint32_t i{0}; i < input_count; ++i) {
+        attack_tx.vin.emplace_back(COutPoint(prev_txid, i));
+    }
+
+    // Sign each input with the signer's key. The witness has 7 copies of <""> <sig>, and the last multisig pops the
+    // bottom pair. On the last input that signature is from an unrelated key, which breaks the last check.
+    for (uint32_t i{0}; i < input_count; ++i) {
+        const auto hash{SignatureHash(witness_script, attack_tx, i, SIGHASH_ALL, coin_value, SigVersion::WITNESS_V0)};
+        std::vector<uint8_t> sig;
+        Assert(signer.Sign(hash, sig));
+        sig.push_back((unsigned char)SIGHASH_ALL);
+
+        std::vector<std::vector<unsigned char>> witness_stack;
+        for (int j{0}; j < 7; ++j) {
+            witness_stack.push_back({});
+            witness_stack.push_back(sig);
+        }
+        witness_stack.push_back(ToByteVector(witness_script));
+        if (i == input_count - 1) {
+            std::vector<uint8_t> broken_sig;
+            Assert(GenerateRandomKey().Sign(hash, broken_sig));
+            broken_sig.push_back((unsigned char)SIGHASH_ALL);
+            witness_stack[1] = broken_sig;
+        }
+        attack_tx.vin[i].scriptWitness = CScriptWitness{witness_stack};
+    }
+
+    // Measure how long it takes to process the transaction.
+    const auto tx{MakeTransactionRef(attack_tx)};
+    std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
+    bench.run([&] {
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
+    });
+}
+
+/**
  * Benchmark a transaction spending p2wsh outputs whose multisigs check signatures that fail. Failed signature checks are
  * not cached, so each of them costs a sighash over the whole witness script and a failed ECDSA verification.
  */
@@ -827,4 +907,5 @@ BENCHMARK(ProcessTxTaproot);
 BENCHMARK(ProcessTxTaprootRoll);
 // About 20ms on my machine. (With high variance with 15 and 25).
 BENCHMARK(ProcessTxTaprootSig);
+BENCHMARK(ProcessTxANT);
 BENCHMARK(ProcessTxP2WSHCMS);
