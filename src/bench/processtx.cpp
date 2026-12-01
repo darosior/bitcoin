@@ -179,7 +179,8 @@ static void ProcessTxLegacy(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -268,7 +269,8 @@ static void ProcessTxLegacySameSig(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -377,7 +379,8 @@ static void ProcessTxP2WSH(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -462,7 +465,8 @@ static void ProcessTxLegacyCached(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "In " << tx->vin.size() << " out " << tx->vout.size() << " Weight " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -531,7 +535,8 @@ static void ProcessTxTaproot(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -587,7 +592,8 @@ static void ProcessTxTaprootRoll(benchmark::Bench& bench)
     const auto tx{MakeTransactionRef(attack_tx)};
     std::cout << "Weight: " << GetTransactionWeight(*tx) << std::endl;
     bench.run([&] {
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
     });
 }
 
@@ -683,7 +689,8 @@ static void ProcessTxTaprootSig(benchmark::Bench& bench)
     const auto checker{GenericTransactionSignatureChecker(&attack_tx, 0, 50 * COIN, tx_data, MissingDataBehavior::ASSERT_FAIL)};
     bench.run([&] {
         // Comment this line and uncomment below to benchmark VerifyScript in isolation.
-        (void)test_setup->m_node.chainman->ProcessTransaction(tx);
+        const auto result{test_setup->m_node.chainman->ProcessTransaction(tx)};
+        Assert(result.m_result_type == MempoolAcceptResult::ResultType::INVALID);
 
         // (void)VerifyScript(tx->vin[0].scriptSig, spk, &tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker);
     });
