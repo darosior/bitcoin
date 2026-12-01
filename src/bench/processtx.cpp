@@ -195,7 +195,8 @@ static void ProcessTxLegacySameSig(benchmark::Bench& bench)
 {
     auto test_setup{MakeNoLogFileContext<TestingSetup>()};
     secp256k1_ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
-    const unsigned input_count{MAX_STANDARD_TX_SIGOPS_COST / WITNESS_SCALE_FACTOR / MAX_P2SH_SIGOPS};
+    // BIP54 caps the legacy sigops of a transaction at MAX_TX_LEGACY_SIGOPS, and every input here has MAX_P2SH_SIGOPS.
+    const unsigned input_count{MAX_TX_LEGACY_SIGOPS / MAX_P2SH_SIGOPS};
 
     // To impose a validation burden we have to provide valid signatures. But we can use the same pubkey for each!
     const auto key{GenerateRandomKey()};
