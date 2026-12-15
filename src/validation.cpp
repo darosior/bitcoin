@@ -44,6 +44,7 @@
 #include <script/sigcache.h>
 #include <signet.h>
 #include <tinyformat.h>
+#include <tripwire.h>
 #include <txdb.h>
 #include <txmempool.h>
 #include <uint256.h>
@@ -2590,6 +2591,12 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     std::optional<CCheckQueueControl<CScriptCheck>> control;
     if (auto& queue = m_chainman.GetCheckQueue(); queue.HasThreads() && fScriptChecks) control.emplace(queue);
 
+    // While the trip deployment is STARTED, signalling it and trigger spends must go together, so that the header
+    // chain alone tells when the wire trips. Detecting a trigger spend needs no script execution, so it works
+    // under assumevalid.
+    const bool tripwire_armed{IsArmedAfter(pindex->pprev, m_chainman)};
+    bool has_trigger_spend{false};
+
     std::vector<int> prevheights;
     CAmount nFees = 0;
     int nInputs = 0;
@@ -2632,6 +2639,10 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-nonfinal",
                               "contains a non-BIP68-final transaction " + tx.GetHash().ToString());
                 break;
+            }
+
+            if (tripwire_armed && !has_trigger_spend) {
+                has_trigger_spend = IsTriggerSpend(tx, view, params.GetConsensus());
             }
         }
 
@@ -2680,6 +2691,17 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              nInputs <= 1 ? 0 : Ticks<MillisecondsDouble>(time_3 - time_2) / (nInputs - 1),
              Ticks<SecondsDouble>(m_chainman.time_connect),
              Ticks<MillisecondsDouble>(m_chainman.time_connect) / m_chainman.num_blocks_total);
+
+    if (tripwire_armed && state.IsValid()) {
+        const bool signals{SignalsTrip(block.nVersion, params.GetConsensus())};
+        if (has_trigger_spend && !signals) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-tripwire-signal-missing",
+                          "block spends the Tripwire output but does not signal the trip deployment");
+        } else if (!has_trigger_spend && signals) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-tripwire-trigger-missing",
+                          "block signals the trip deployment but does not spend the Tripwire output");
+        }
+    }
 
     CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
     if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {

@@ -1421,6 +1421,14 @@ bool DeploymentEnabled(const ChainstateManager& chainman, DEP dep)
     return DeploymentEnabled(chainman.GetConsensus(), dep);
 }
 
+/** Whether a block building on prev must signal the trip deployment if and only if it spends a Tripwire output:
+ *  the trip deployment is STARTED, which is exactly when a signal counts towards locking it in. Before it is
+ *  STARTED, and from LOCKED_IN on, neither signals nor trigger spends are constrained. */
+inline bool IsArmedAfter(const CBlockIndex* prev, const ChainstateManager& chainman)
+{
+    return chainman.m_versionbitscache.IsStartedAfter(prev, chainman.GetConsensus(), Consensus::DEPLOYMENT_TRIPWIRE_TRIP);
+}
+
 /** Identifies blocks that overwrote an existing coinbase output in the UTXO set (see BIP30) */
 bool IsBIP30Repeat(const CBlockIndex& block_index);
 

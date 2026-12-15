@@ -54,6 +54,7 @@ add_library(bitcoinkernel
   ../signet.cpp
   ../streams.cpp
   ../sync.cpp
+  ../tripwire.cpp
   ../txdb.cpp
   ../txgraph.cpp
   ../txmempool.cpp

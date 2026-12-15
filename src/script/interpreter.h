@@ -241,6 +241,8 @@ inline constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
 
 inline constexpr uint8_t TAPROOT_LEAF_MASK = 0xfe;
 inline constexpr uint8_t TAPROOT_LEAF_TAPSCRIPT = 0xc0;
+// Same rules as TAPROOT_LEAF_TAPSCRIPT (Tripwire).
+inline constexpr uint8_t TAPROOT_LEAF_TRIPWIRE = 0xc4;
 inline constexpr size_t TAPROOT_CONTROL_BASE_SIZE = 33;
 inline constexpr size_t TAPROOT_CONTROL_NODE_SIZE = 32;
 inline constexpr size_t TAPROOT_CONTROL_MAX_NODE_COUNT = 128;

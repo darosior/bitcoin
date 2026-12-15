@@ -37,6 +37,9 @@ constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
+    // Active once the Tripwire is tripped. While it is STARTED, a block signals it if and only if it spends the
+    // Tripwire output.
+    DEPLOYMENT_TRIPWIRE_TRIP,
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     // Removing an entry may require bumping MinBIP9WarningHeight.
     MAX_VERSION_BITS_DEPLOYMENTS
@@ -108,6 +111,9 @@ struct Params {
      * Note that segwit v0 script rules are enforced on all blocks except the
      * BIP 16 exception blocks. */
     int SegwitHeight;
+    /** X-only key of the Tripwire output. Spending OP_1 <tripwire_key> proves knowledge of its
+     *  discrete log, which on public networks means secp256k1 is broken. */
+    std::array<uint8_t, 32> tripwire_key;
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;

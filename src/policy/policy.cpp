@@ -334,8 +334,9 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 // Script path spend (2 or more stack elements after removing optional annex)
                 const auto control_block = last; // There is no annex, so this is the last element.
                 if (control_block.empty()) return false; // Empty control block is invalid
-                if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
-                    // Leaf version 0xc0 (aka Tapscript, see BIP 342)
+                const uint8_t leaf_version{static_cast<uint8_t>(control_block[0] & TAPROOT_LEAF_MASK)};
+                if (leaf_version == TAPROOT_LEAF_TAPSCRIPT || leaf_version == TAPROOT_LEAF_TRIPWIRE) {
+                    // Leaf version 0xc0 (aka Tapscript, see BIP 342), or 0xc4 which has the same rules (Tripwire).
                     // Ignore the script and control block.
                     for (const auto item : stack | std::views::take(stack.size() - 2)) {
                         if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;

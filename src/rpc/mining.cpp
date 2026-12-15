@@ -50,6 +50,7 @@
 #include <streams.h>
 #include <sync.h>
 #include <tinyformat.h>
+#include <tripwire.h>
 #include <txmempool.h>
 #include <uint256.h>
 #include <univalue.h>
@@ -84,6 +85,7 @@ using node::GetMinimumTime;
 using node::NodeContext;
 using node::RegenerateCommitments;
 using node::UpdateTime;
+using node::UpdateTripwireSignal;
 using util::ToString;
 
 /**
@@ -416,6 +418,7 @@ static RPCMethod generateblock()
         // Add transactions
         block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
         RegenerateCommitments(block, chainman);
+        UpdateTripwireSignal(block, chainman.ActiveChainstate());
 
         if (BlockValidationState state{TestBlockValidity(chainman.ActiveChainstate(), block, /*check_pow=*/false, /*check_merkle_root=*/false)}; !state.IsValid()) {
             throw JSONRPCError(RPC_VERIFY_ERROR, strprintf("TestBlockValidity failed: %s", state.ToString()));
@@ -969,9 +972,13 @@ static RPCMethod getblocktemplate()
 
     arith_uint256 hashTarget = arith_uint256().SetCompact(block_header.nBits);
 
+    // A template signals the trip deployment if and only if it spends the Tripwire output, see
+    // UpdateTripwireSignal(): then its version goes with its transactions.
+    const bool signals_trip{SignalsTrip(block_header.nVersion, consensusParams)};
+
     UniValue aMutable(UniValue::VARR);
     aMutable.push_back("time");
-    aMutable.push_back("transactions");
+    if (!signals_trip) aMutable.push_back("transactions");
     aMutable.push_back("prevblock");
 
     UniValue result(UniValue::VOBJ);
@@ -1023,7 +1030,7 @@ static RPCMethod getblocktemplate()
     result.pushKV("version", block_header.nVersion);
     result.pushKV("rules", std::move(aRules));
     result.pushKV("vbavailable", std::move(vbavailable));
-    result.pushKV("vbrequired", 0);
+    result.pushKV("vbrequired", signals_trip ? 1 << consensusParams.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit : 0);
 
     result.pushKV("previousblockhash", block_header.hashPrevBlock.GetHex());
     result.pushKV("transactions", std::move(transactions));

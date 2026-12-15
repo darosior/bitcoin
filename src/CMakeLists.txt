@@ -280,6 +280,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   script/sigcache.cpp
   signet.cpp
   torcontrol.cpp
+  tripwire.cpp
   txdb.cpp
   txgraph.cpp
   txmempool.cpp

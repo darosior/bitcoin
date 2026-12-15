@@ -34,6 +34,10 @@
 
 using namespace util::hex_literals;
 
+/** Nothing-up-my-sleeve Tripwire key for public networks: the first x = TaggedHash("Tripwire/secp256k1", le32(i)),
+ *  for i = 0, 1, ..., such that lift_x(x) exists. That is i = 0. Nobody knows its discrete log. */
+static constexpr auto TRIPWIRE_NUMS_KEY{"324e9e6e69f4cade823024a9d22da56a7f0e3ffceba7fc2129feba9da6e28413"_hex_u8};
+
 static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript, uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
     CMutableTransaction txNew;
@@ -122,6 +126,7 @@ public:
         consensus.BIP66Height = 363725; // 00000000000000000379eaa19dce8c9b722d46ae6a57c2f1a988119488b50931
         consensus.CSVHeight = 419328; // 000000000000000004a1b34462cb8aeebd5799177f7a29cf28f2d1961716b5b5
         consensus.SegwitHeight = 481824; // 0000000000000000001c8018d9cb3b742ef25114f27563e3fc4a1902167f9893
+        consensus.tripwire_key = TRIPWIRE_NUMS_KEY;
         consensus.MinBIP9WarningHeight = 711648; // taproot activation height + miner confirmation window
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -135,6 +140,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+        // A single trigger spend locks it in.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit = 2;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -253,6 +265,7 @@ public:
         consensus.BIP66Height = 330776; // 000000002104c8c45e99a8853285a3b592602a3ccde2b832481da85e9e4ba182
         consensus.CSVHeight = 770112; // 00000000025e930139bac5c6c31a403776da130831ab85be56578f3fa75369bb
         consensus.SegwitHeight = 834624; // 00000000002b980fcd729daaa248fd9316a5200e9b367f4ff2c42453e84201ca
+        consensus.tripwire_key = TRIPWIRE_NUMS_KEY;
         consensus.MinBIP9WarningHeight = 2013984; // taproot activation height + miner confirmation window
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -266,6 +279,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+        // A single trigger spend locks it in.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit = 2;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -360,6 +380,7 @@ public:
         consensus.BIP66Height = 1;
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
+        consensus.tripwire_key = TRIPWIRE_NUMS_KEY;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -374,6 +395,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1512; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+        // A single trigger spend locks it in.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit = 2;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -513,6 +541,7 @@ public:
         consensus.BIP66Height = 1;
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
+        consensus.tripwire_key = TRIPWIRE_NUMS_KEY;
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
         consensus.nPowTargetSpacing = 10 * 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
@@ -526,6 +555,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 1815; // 90%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
+        // A single trigger spend locks it in.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit = 2;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
 
         ApplyDeploymentOptions(options.dep_opts);
 
@@ -599,6 +635,9 @@ public:
         consensus.BIP66Height = 1;  // Always active unless overridden
         consensus.CSVHeight = 1;    // Always active unless overridden
         consensus.SegwitHeight = 0; // Always active unless overridden
+        // Known key so that tests can trip the wire: x-only public key of the secret SHA256("Tripwire/regtest"),
+        // 7621ff132911ad123f1de5d0c6f87c16f1cf5dde03b134e250e082ab3eb1e563.
+        consensus.tripwire_key = "f3dd5279bceef0d08e67eb964f61b56ee3b2cbb9f9e7bcd814797c1fe649d688"_hex_u8;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // one day
@@ -613,6 +652,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].threshold = 108; // 75%
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 144; // Faster than normal for regtest (144 instead of 2016)
+        // A single trigger spend locks it in.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit = 2;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nStartTime = 0; // STARTED from the second period on
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 144; // Faster than normal for regtest (144 instead of 2016)
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

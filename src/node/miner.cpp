@@ -7,6 +7,7 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
@@ -25,6 +26,7 @@
 #include <script/script.h>
 #include <sync.h>
 #include <tinyformat.h>
+#include <tripwire.h>
 #include <txgraph.h>
 #include <txmempool.h>
 #include <uint256.h>
@@ -40,6 +42,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -95,6 +98,29 @@ void RegenerateCommitments(CBlock& block, ChainstateManager& chainman)
     chainman.GenerateCoinbaseCommitment(block, prev_block);
 
     block.hashMerkleRoot = BlockMerkleRoot(block);
+}
+
+void UpdateTripwireSignal(CBlock& block, Chainstate& chainstate)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* tip{Assert(chainstate.m_chain.Tip())};
+    const auto& consensus{chainstate.m_chainman.GetConsensus()};
+    const int32_t mask{int32_t{1} << consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].bit};
+    block.nVersion &= ~mask;
+    if (!IsArmedAfter(tip, chainstate.m_chainman)) return;
+
+    // A Tripwire output may be created and spent in the same block.
+    CCoinsViewCache view{&chainstate.CoinsTip()};
+    for (const auto& tx : block.vtx | std::views::drop(1)) {
+        if (IsTriggerSpend(*tx, view, consensus)) {
+            block.nVersion |= mask;
+            return;
+        }
+        // The block was not validated yet. generateblock may pass a transaction twice, hence the possible overwrite.
+        for (uint32_t i{0}; i < tx->vout.size(); ++i) {
+            view.AddCoin(COutPoint{tx->GetHash(), i}, Coin{tx->vout[i], tip->nHeight + 1, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/true);
+        }
+    }
 }
 
 BlockAssembler::BlockAssembler(Chainstate& chainstate,
@@ -227,6 +253,7 @@ util::NotNullUniquePtr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
     pblock->nNonce         = 0;
+    UpdateTripwireSignal(*pblock, m_chainstate);
 
     if (m_options.test_block_validity) {
         if (BlockValidationState state{TestBlockValidity(m_chainstate, *pblock, /*check_pow=*/false, /*check_merkle_root=*/false)}; !state.IsValid()) {

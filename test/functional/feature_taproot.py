@@ -1151,8 +1151,9 @@ def spenders_taproot_active():
 
     # Future leaf versions
     for leafver in range(0, 0x100, 2):
-        if leafver == LEAF_VERSION_TAPSCRIPT or leafver == ANNEX_TAG:
-            # Skip the defined LEAF_VERSION_TAPSCRIPT, and the ANNEX_TAG which is not usable as leaf version
+        if leafver == LEAF_VERSION_TAPSCRIPT or leafver == ANNEX_TAG or leafver == 0xc4:
+            # Skip the defined LEAF_VERSION_TAPSCRIPT, the ANNEX_TAG which is not usable as leaf version, and the
+            # Tripwire leaf version 0xc4, which has the Tapscript rules
             continue
         scripts = [
             ("bare_c0", CScript([OP_NOP])),

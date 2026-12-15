@@ -244,6 +244,27 @@ class BlockchainTest(BitcoinTestFramework):
                 },
                 'active': False
             },
+            'tripwire_trip': {
+                'type': 'bip9',
+                'bip9': {
+                    'bit': 2,
+                    'start_time': 0,
+                    'timeout': 0x7fffffffffffffff,
+                    'min_activation_height': 0,
+                    'status': 'started',
+                    'status_next': 'started',
+                    'since': 144,
+                    'statistics': {
+                        'period': 144,
+                        'threshold': 1,
+                        'elapsed': height - 143,
+                        'count': 0,
+                        'possible': height - 143 < 144,
+                    },
+                    'signalling': '-'*(height-143),
+                },
+                'active': False
+            },
           }
         })
 

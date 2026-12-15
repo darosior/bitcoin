@@ -18,6 +18,8 @@ struct VBDeploymentInfo {
     const char *name;
     /** Whether GBT clients can safely ignore this rule in simplified usage */
     bool gbt_optional_rule;
+    /** Whether getblocktemplate leaves it out, because a block's transactions determine whether it signals. */
+    bool gbt_hidden{false};
 };
 
 extern const std::array<VBDeploymentInfo,Consensus::MAX_VERSION_BITS_DEPLOYMENTS> VersionBitsDeploymentInfo;

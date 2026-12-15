@@ -118,6 +118,11 @@ int64_t UpdateTime(CBlockHeader* pblock, const Consensus::Params& consensusParam
 /** Update an old GenerateCoinbaseCommitment from CreateNewBlock after the block txs have changed */
 void RegenerateCommitments(CBlock& block, ChainstateManager& chainman);
 
+/** Make a block building on the tip of chainstate signal the trip deployment if and only if consensus requires
+ *  it: the trip deployment is STARTED and the block spends a Tripwire output. Versionbits would have it signal
+ *  whenever STARTED, like any other deployment. */
+void UpdateTripwireSignal(CBlock& block, Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
 /* Compute the block's merkle root, insert or replace the coinbase transaction and the merkle root into the block */
 void AddMerkleRootAndCoinbase(CBlock& block, CTransactionRef coinbase, uint32_t version, uint32_t timestamp, uint32_t nonce);
 } // namespace node
