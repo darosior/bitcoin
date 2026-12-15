@@ -701,6 +701,13 @@ public:
                 .blockhash = uint256{"385901ccbd69dff6bbd00065d01fb8a9e464dede7cfe0372443884f9b1dcf6b9"},
             },
             {
+                // For use by src/test/tripwire_tests.cpp: a chain whose block 150 trips the Tripwire, which is locked in from block 288
+                .height = 290,
+                .hash_serialized = AssumeutxoHash{uint256{"2bd612c5cc3f4bebeef88724405563d4fcd7a869fe0a35e20ba9d598ec6442ab"}},
+                .m_chain_tx_count = 293,
+                .blockhash = uint256{"52fba1d7168c47c96c1557988dfc08fe8de50ddc929bebd11c698013f22ba9d7"},
+            },
+            {
                 // For use by test/functional/feature_assumeutxo.py and test/functional/tool_bitcoin_chainstate.py
                 .height = 299,
                 .hash_serialized = AssumeutxoHash{uint256{"106b2c56233e378a824cf0d5ff2be42ed32c72f1605c9be288d00942908a40ac"}},
