@@ -1126,7 +1126,13 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    const script_verify_flags scriptVerifyFlags = (m_pool.m_opts.require_standard ? STANDARD_SCRIPT_VERIFY_FLAGS : m_active_chainstate.m_chainman.m_all_consensus_script_flags);
+    script_verify_flags scriptVerifyFlags = (m_pool.m_opts.require_standard ? STANDARD_SCRIPT_VERIFY_FLAGS : m_active_chainstate.m_chainman.m_all_consensus_script_flags);
+    // Whether leaf version 0xc4 is disabled is a state of the chain rather than a rule: take it from the next block.
+    if (IsTrippedAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman)) {
+        scriptVerifyFlags |= SCRIPT_VERIFY_TRIPWIRE_TRIPPED;
+    } else {
+        scriptVerifyFlags &= ~SCRIPT_VERIFY_TRIPWIRE_TRIPPED;
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2246,11 +2252,15 @@ namespace {
  * MemPoolAccept::PolicyScriptChecks may accept txs that violate the
  * corresponding consensus rule, which would cause us to create invalid
  * block templates.
+ * SCRIPT_VERIFY_TRIPWIRE_TRIPPED is the exception: it is not a rule that
+ * activates but a state of the chain, and with it the other users of the
+ * standard flags would reject any spend through leaf version 0xc4.
+ * PolicyScriptChecks takes it from the chain tip instead.
  */
-static_assert((CONSENSUS_SCRIPT_VERIFY_FLAGS & STANDARD_SCRIPT_VERIFY_FLAGS) == CONSENSUS_SCRIPT_VERIFY_FLAGS, "standard flags must be a superset of consensus flags");
+static_assert((CONSENSUS_SCRIPT_VERIFY_FLAGS & STANDARD_SCRIPT_VERIFY_FLAGS) == (CONSENSUS_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_TRIPWIRE_TRIPPED), "standard flags must be a superset of consensus flags");
 
 /* Check that there's no inconsistency with the policy/policy.h value */
-static_assert(CONSENSUS_SCRIPT_VERIFY_FLAGS == MANDATORY_SCRIPT_VERIFY_FLAGS);
+static_assert((CONSENSUS_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_TRIPWIRE_TRIPPED) == MANDATORY_SCRIPT_VERIFY_FLAGS);
 
 /** Helper class for building up script_verify_flags values for consensus
  *  checks (particularly GetBlockScriptFlags() and
@@ -2313,6 +2323,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY>(params, Consensus::DEPLOYMENT_CLTV);
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
+    flags |= add_pending_flag<SCRIPT_VERIFY_TRIPWIRE_TRIPPED>(params, Consensus::DEPLOYMENT_TRIPWIRE_TRIP);
 
     return flags;
 }
@@ -2355,6 +2366,10 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Enforce BIP147 NULLDUMMY (activated simultaneously with segwit)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    if (IsTrippedAfter(block_index.pprev, chainman)) {
+        flags |= SCRIPT_VERIFY_TRIPWIRE_TRIPPED;
     }
 
     // Note: flags returned from this function must also be included in
@@ -3377,6 +3392,17 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
+    }
+    if (m_mempool && !IsTrippedAfter(pindexOldTip, m_chainman) && IsTrippedAfter(m_chain.Tip(), m_chainman)) {
+        // The next block now disables leaf version 0xc4. Transactions re-added just above were checked against
+        // the new tip. Remove the others only here, as during a reorg the mempool is not consistent with the chain.
+        const CCoinsViewMemPool view{&CoinsTip(), *m_mempool};
+        m_mempool->removeForReorg(m_chain, [&](CTxMemPool::txiter it) {
+            return std::ranges::any_of(it->GetTx().vin, [&](const CTxIn& txin) {
+                const auto coin{view.GetCoin(txin.prevout)};
+                return Assume(coin) && IsTripwireLeafSpend(coin->out.scriptPubKey, txin.scriptWitness);
+            });
+        });
     }
     if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
 

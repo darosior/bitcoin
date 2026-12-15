@@ -1421,6 +1421,17 @@ bool DeploymentEnabled(const ChainstateManager& chainman, DEP dep)
     return DeploymentEnabled(chainman.GetConsensus(), dep);
 }
 
+/** Whether the Tripwire is tripped for a block building on prev (nullptr for genesis): the trip deployment is
+ *  active. This is the single place deciding what trips the wire.
+ *
+ *  It only looks at the header chain, so that the rules for a block never depend on the contents of earlier
+ *  blocks. A signalling header counts whether or not its block spends the Tripwire output. If it does not, that
+ *  block is invalid, and so is every block this is then wrongly true for. */
+inline bool IsTrippedAfter(const CBlockIndex* prev, const ChainstateManager& chainman)
+{
+    return DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_TRIPWIRE_TRIP);
+}
+
 /** Whether a block building on prev must signal the trip deployment if and only if it spends a Tripwire output:
  *  the trip deployment is STARTED, which is exactly when a signal counts towards locking it in. Before it is
  *  STARTED, and from LOCKED_IN on, neither signals nor trigger spends are constrained. */
@@ -1447,6 +1458,7 @@ inline constexpr script_verify_flags CONSENSUS_SCRIPT_VERIFY_FLAGS{
     | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY
     | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY
     | SCRIPT_VERIFY_NULLDUMMY
+    | SCRIPT_VERIFY_TRIPWIRE_TRIPPED
 };
 
 // Returns the script flags which should be checked for a given block

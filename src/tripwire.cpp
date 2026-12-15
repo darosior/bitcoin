@@ -7,10 +7,12 @@
 #include <coins.h>
 #include <consensus/params.h>
 #include <primitives/transaction.h>
+#include <script/interpreter.h>
 #include <script/script.h>
 #include <versionbits.h>
 
 #include <algorithm>
+#include <vector>
 
 bool SignalsTrip(int32_t version, const Consensus::Params& params)
 {
@@ -30,4 +32,19 @@ bool IsTriggerSpend(const CTransaction& tx, const CCoinsViewCache& view, const C
     return std::ranges::any_of(tx.vin, [&](const CTxIn& txin) {
         return IsTriggerScript(view.AccessCoin(txin.prevout).out.scriptPubKey, params);
     });
+}
+
+bool IsTripwireLeafSpend(const CScript& spent_script, const CScriptWitness& witness)
+{
+    int version;
+    std::vector<unsigned char> program;
+    if (!spent_script.IsWitnessProgram(version, program) || version != 1 || program.size() != WITNESS_V1_TAPROOT_SIZE) {
+        return false;
+    }
+    // As in the interpreter: once an annex is dropped, a script path spend has the control block on top.
+    size_t size{witness.size()};
+    if (size >= 2 && !witness.back().empty() && witness.back()[0] == ANNEX_TAG) --size;
+    if (size < 2) return false;
+    const auto control{witness[size - 1]};
+    return !control.empty() && (control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TRIPWIRE;
 }

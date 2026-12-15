@@ -9,6 +9,7 @@
 
 class CCoinsViewCache;
 class CScript;
+class CScriptWitness;
 class CTransaction;
 namespace Consensus {
 struct Params;
@@ -23,5 +24,8 @@ bool IsTriggerScript(const CScript& script, const Consensus::Params& params);
 
 /** Whether tx spends a Tripwire output. Needs the spent coins in view, but no script execution. */
 bool IsTriggerSpend(const CTransaction& tx, const CCoinsViewCache& view, const Consensus::Params& params);
+
+/** Whether witness spends spent_script through Taproot leaf version 0xc4, which tripping the wire disables. */
+bool IsTripwireLeafSpend(const CScript& spent_script, const CScriptWitness& witness);
 
 #endif // BITCOIN_TRIPWIRE_H

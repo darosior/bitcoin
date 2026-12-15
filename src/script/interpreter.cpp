@@ -1999,6 +1999,9 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
                 return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
             }
             execdata.m_tapleaf_hash_init = true;
+            if (leaf_version == TAPROOT_LEAF_TRIPWIRE && (flags & SCRIPT_VERIFY_TRIPWIRE_TRIPPED)) {
+                return set_error(serror, SCRIPT_ERR_TRIPWIRE_TRIPPED);
+            }
             if (leaf_version == TAPROOT_LEAF_TAPSCRIPT || leaf_version == TAPROOT_LEAF_TRIPWIRE) {
                 // Tapscript (leaf version 0xc0, or 0xc4 for the Tripwire)
                 exec_script = CScript(script.begin(), script.end());
@@ -2215,6 +2218,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
+        FLAG_NAME(TRIPWIRE_TRIPPED),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

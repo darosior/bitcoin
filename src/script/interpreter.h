@@ -146,6 +146,9 @@ enum class script_verify_flag_name : uint8_t {
     // Making unknown public key versions (in BIP 342 scripts) non-standard
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE,
 
+    // Fail any spend through Taproot leaf version 0xc4, once the Tripwire is tripped
+    SCRIPT_VERIFY_TRIPWIRE_TRIPPED,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -241,7 +244,7 @@ inline constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
 
 inline constexpr uint8_t TAPROOT_LEAF_MASK = 0xfe;
 inline constexpr uint8_t TAPROOT_LEAF_TAPSCRIPT = 0xc0;
-// Same rules as TAPROOT_LEAF_TAPSCRIPT (Tripwire).
+// Same rules as TAPROOT_LEAF_TAPSCRIPT, but disabled once the Tripwire is tripped.
 inline constexpr uint8_t TAPROOT_LEAF_TRIPWIRE = 0xc4;
 inline constexpr size_t TAPROOT_CONTROL_BASE_SIZE = 33;
 inline constexpr size_t TAPROOT_CONTROL_NODE_SIZE = 32;
