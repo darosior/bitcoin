@@ -40,6 +40,8 @@ enum DeploymentPos : uint16_t {
     // Active once the Tripwire is tripped. While it is STARTED, a block signals it if and only if it spends the
     // Tripwire output.
     DEPLOYMENT_TRIPWIRE_TRIP,
+    // Miner Lockdown: once active, it trips the Tripwire without a trigger spend.
+    DEPLOYMENT_TRIPWIRE_LOCKDOWN,
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     // Removing an entry may require bumping MinBIP9WarningHeight.
     MAX_VERSION_BITS_DEPLOYMENTS

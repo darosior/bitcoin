@@ -147,6 +147,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].threshold = 1815; // 90%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -286,6 +292,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].threshold = 1512; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -402,6 +414,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].threshold = 1512; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].period = 2016;
 
         ApplyDeploymentOptions(opts.dep_opts);
 
@@ -562,6 +580,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 2016;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].threshold = 1815; // 90%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].period = 2016;
 
         ApplyDeploymentOptions(options.dep_opts);
 
@@ -659,6 +683,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].min_activation_height = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].threshold = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_TRIP].period = 144; // Faster than normal for regtest (144 instead of 2016)
+        // Enabled with -vbparams, so that the blocks of other tests do not signal it.
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].min_activation_height = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].threshold = 108; // 75%
+        consensus.vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN].period = 144;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

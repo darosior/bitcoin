@@ -148,6 +148,10 @@ struct TripwireHeadersSetup : public TestingSetup {
 
     uint32_t m_nonce{0};
 };
+
+struct TripwireLockdownSetup : public TripwireHeadersSetup {
+    TripwireLockdownSetup() : TripwireHeadersSetup{{"-vbparams=tripwire_lockdown:0:9223372036854775807"}} {}
+};
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(tripwire_tests, BasicTestingSetup)
@@ -314,6 +318,35 @@ BOOST_AUTO_TEST_CASE(tripwire_trip_deployment)
         BOOST_CHECK_EQUAL(dep.threshold, 1U);
         BOOST_CHECK_EQUAL(dep.period, params->GetChainType() == ChainType::REGTEST ? 144U : 2016U);
     }
+}
+
+BOOST_AUTO_TEST_CASE(tripwire_lockdown_deployment)
+{
+    for (const auto& params : {CChainParams::Main(), CChainParams::TestNet(), CChainParams::TestNet4(), CChainParams::SigNet(), CChainParams::RegTest()}) {
+        const auto& dep{params->GetConsensus().vDeployments[Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN]};
+        BOOST_CHECK_EQUAL(dep.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
+        BOOST_CHECK_EQUAL(dep.nTimeout, Consensus::BIP9Deployment::NO_TIMEOUT);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(tripwire_lockdown, TripwireLockdownSetup)
+{
+    ChainstateManager& chainman{*m_node.chainman};
+    const auto& params{chainman.GetConsensus()};
+    const int32_t signal{Signal({Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN})};
+    const CBlockIndex* genesis{WITH_LOCK(cs_main, return chainman.ActiveChain().Genesis())};
+    const auto* started{AddHeaders(genesis, 143)};
+    BOOST_CHECK_EQUAL(chainman.m_versionbitscache.ComputeBlockVersion(started, params) & signal, signal);
+    BOOST_CHECK(chainman.m_versionbitscache.GBTStatus(*started, params).signalling.contains("tripwire_lockdown"));
+
+    // Once active, it trips the wire while the trip deployment is still STARTED.
+    const auto* a{AddHeaders(started, 287, /*trip=*/false, signal)};
+    a = AddHeaders(a, 430);
+    BOOST_CHECK(!IsTrippedAfter(a, chainman));
+    a = AddHeaders(a, 431);
+    BOOST_CHECK(IsTrippedAfter(a, chainman));
+    BOOST_CHECK_EQUAL(NextState(a), "started");
+    BOOST_CHECK(IsArmedAfter(a, chainman));
 }
 
 BOOST_FIXTURE_TEST_CASE(tripwire_tripped_state, TripwireHeadersSetup)

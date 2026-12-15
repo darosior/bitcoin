@@ -515,6 +515,14 @@ BOOST_FIXTURE_TEST_CASE(versionbits_computeblockversion, BlockVersionTest)
         const auto chainParams = CreateChainParams(args, ChainType::REGTEST);
         check_computeblockversion(vbcache, chainParams->GetConsensus(), Consensus::DEPLOYMENT_TESTDUMMY);
     }
+
+    {
+        // Miner Lockdown is never active by default, also on regtest.
+        ArgsManager args;
+        args.ForceSetArg("-vbparams", "tripwire_lockdown:0:9223372036854775807");
+        const auto chainParams = CreateChainParams(args, ChainType::REGTEST);
+        check_computeblockversion(vbcache, chainParams->GetConsensus(), Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

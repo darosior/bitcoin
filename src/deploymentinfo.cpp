@@ -18,6 +18,10 @@ const std::array<VBDeploymentInfo,Consensus::MAX_VERSION_BITS_DEPLOYMENTS> Versi
         .gbt_optional_rule = false,
         .gbt_hidden = true,
     },
+    VBDeploymentInfo{
+        .name = "tripwire_lockdown",
+        .gbt_optional_rule = true,
+    },
 };
 
 std::string DeploymentName(Consensus::BuriedDeployment dep)

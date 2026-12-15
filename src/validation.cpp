@@ -2324,6 +2324,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_CHECKSEQUENCEVERIFY>(params, Consensus::DEPLOYMENT_CSV);
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
     flags |= add_pending_flag<SCRIPT_VERIFY_TRIPWIRE_TRIPPED>(params, Consensus::DEPLOYMENT_TRIPWIRE_TRIP);
+    flags |= add_pending_flag<SCRIPT_VERIFY_TRIPWIRE_TRIPPED>(params, Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN);
 
     return flags;
 }

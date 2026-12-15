@@ -1421,15 +1421,16 @@ bool DeploymentEnabled(const ChainstateManager& chainman, DEP dep)
     return DeploymentEnabled(chainman.GetConsensus(), dep);
 }
 
-/** Whether the Tripwire is tripped for a block building on prev (nullptr for genesis): the trip deployment is
- *  active. This is the single place deciding what trips the wire.
+/** Whether the Tripwire is tripped for a block building on prev (nullptr for genesis): the trip deployment or
+ *  Miner Lockdown is active. This is the single place deciding what trips the wire.
  *
  *  It only looks at the header chain, so that the rules for a block never depend on the contents of earlier
  *  blocks. A signalling header counts whether or not its block spends the Tripwire output. If it does not, that
  *  block is invalid, and so is every block this is then wrongly true for. */
 inline bool IsTrippedAfter(const CBlockIndex* prev, const ChainstateManager& chainman)
 {
-    return DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_TRIPWIRE_TRIP);
+    return DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_TRIPWIRE_TRIP) ||
+           DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_TRIPWIRE_LOCKDOWN);
 }
 
 /** Whether a block building on prev must signal the trip deployment if and only if it spends a Tripwire output:

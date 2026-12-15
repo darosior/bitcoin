@@ -7,7 +7,8 @@
 Taproot leaf version 0xc4 follows the Tapscript rules. Spending the output keyed by the Tripwire key (on
 regtest that of the secret SHA256("Tripwire/regtest")) trips the wire: while the tripwire_trip BIP9
 deployment (bit 2, threshold 1, period 144 on regtest) is STARTED, a block signals it if and only if it
-spends that output. Once it is active, every block rejects spends through 0xc4.
+spends that output. Once it is active, every block rejects spends through 0xc4. So it does once the
+tripwire_lockdown BIP9 deployment (bit 4), which miners signal like any other, is active.
 """
 
 from test_framework.blocktools import (
@@ -57,6 +58,8 @@ VERSIONBITS_TOP_BITS = 0x20000000
 TRIP_BIT = 2
 TRIP_SIGNAL = VERSIONBITS_TOP_BITS | (1 << TRIP_BIT)
 PERIOD = 144
+LOCKDOWN_BIT = 4
+NO_TIMEOUT = 0x7fffffffffffffff
 AMOUNT = 100_000
 FEE = 1_000
 
@@ -66,10 +69,12 @@ ERR_SIG = "Invalid Schnorr signature"
 
 class TripwireTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 3
+        self.num_nodes = 4
         self.setup_clean_chain = True
         # node0 and node1 are connected.
         # node2 stays apart until it syncs node0's chain under -assumevalid.
+        # node3 enables Miner Lockdown and stays apart.
+        self.extra_args = [[], [], [], [f"-vbparams=tripwire_lockdown:0:{NO_TIMEOUT}"]]
 
     def setup_network(self):
         self.setup_nodes()
@@ -179,11 +184,13 @@ class TripwireTest(BitcoinTestFramework):
         self.test_reorgs()
         self.test_restart()
         self.test_assumevalid()
+        self.test_lockdown()
 
     def test_deployment_info(self):
-        self.log.info("getdeploymentinfo reports the trip deployment, defined")
+        self.log.info("getdeploymentinfo reports the trip deployment, defined, and not Miner Lockdown, which is disabled")
         node = self.nodes[0]
         info = node.getdeploymentinfo()
+        assert "tripwire_lockdown" not in info["deployments"]
         assert_equal(info["deployments"]["tripwire_trip"], {
             "type": "bip9",
             "active": False,
@@ -513,6 +520,84 @@ class TripwireTest(BitcoinTestFramework):
         assert_equal(node2.testmempoolaccept([tx.serialize().hex()])[0]["reject-reason"], f"mempool-script-verify-flag-failed ({ERR_TRIPPED})")
         self.submit_block(node2, [tx], error=f"block-script-verify-flag-failed ({ERR_TRIPPED})")
         self.disconnect_nodes(2, 0)
+
+    def lockdown_deployment(self, node):
+        return node.getdeploymentinfo()["deployments"]["tripwire_lockdown"]
+
+    def assert_lockdown_status(self, node, status, status_next):
+        bip9 = self.lockdown_deployment(node)["bip9"]
+        assert_equal((bip9["status"], bip9["status_next"]), (status, status_next))
+
+    def assert_c4_allowed(self, node, tx, allowed):
+        result = node.testmempoolaccept([tx.serialize().hex()])[0]
+        assert_equal(result["allowed"], allowed)
+        if not allowed:
+            assert_equal(result["reject-reason"], f"mempool-script-verify-flag-failed ({ERR_TRIPPED})")
+
+    def test_lockdown(self):
+        self.log.info("Miner Lockdown is a BIP9 deployment that templates signal with its bit while STARTED")
+        node = self.nodes[3]
+        wallet = MiniWallet(node)
+        self.generate(wallet, 10, sync_fun=self.no_op)
+        self.generate(node, COINBASE_MATURITY, sync_fun=self.no_op)
+        coins = [self.tap_coin(node, wallet) for _ in range(3)]
+        trigger = self.trigger_coin(node, wallet)
+        self.advance_to(node, PERIOD - 1, sync_fun=self.no_op)
+        self.assert_lockdown_status(node, "defined", "started")
+        gbt = node.getblocktemplate({"rules": ["segwit"]})
+        assert_equal(gbt["vbavailable"]["tripwire_lockdown"], LOCKDOWN_BIT)
+        assert gbt["version"] & (1 << LOCKDOWN_BIT)
+        assert "tripwire_lockdown" not in gbt["rules"]
+        start_hash = self.generate(node, 1, sync_fun=self.no_op)[0]
+        assert_equal(self.lockdown_deployment(node)["bip9"]["bit"], LOCKDOWN_BIT)
+        self.advance_to(node, 2 * PERIOD - 1, sync_fun=self.no_op)
+        self.assert_lockdown_status(node, "started", "locked_in")
+        assert_equal(self.lockdown_deployment(node)["bip9"]["statistics"]["count"], PERIOD)
+
+        self.log.info("0xc4 spends stay valid until it is active, then they are evicted and invalid, without a trip")
+        self.advance_to(node, 3 * PERIOD - 2, sync_fun=self.no_op)
+        c4_in_block, _ = self.spend(coins[0], "c4")
+        c4_evicted, _ = self.spend(coins[1], "c4")
+        for tx in [c4_in_block, c4_evicted]:
+            node.sendrawtransaction(tx.serialize().hex())
+        last_unlocked = self.generateblock(node, wallet.get_address(), [c4_in_block.txid_hex], sync_fun=self.no_op)["hash"]
+        self.assert_lockdown_status(node, "locked_in", "active")
+        self.assert_trip_status(node, "started", "started")
+        assert_equal(node.getrawmempool(), [])
+        self.assert_c4_allowed(node, c4_evicted, False)
+        gbt = node.getblocktemplate({"rules": ["segwit"]})
+        assert "tripwire_lockdown" in gbt["rules"]
+        assert "tripwire_lockdown" not in gbt["vbavailable"]
+        self.submit_block(node, [c4_evicted], error=f"block-script-verify-flag-failed ({ERR_TRIPPED})")
+        self.generate(node, 1, sync_fun=self.no_op)
+        assert "TRIPWIRE_TRIPPED" in node.getdeploymentinfo()["script_flags"]
+        assert_equal(self.lockdown_deployment(node)["height"], 3 * PERIOD)
+
+        self.log.info("A reorg back below the activation boundary re-allows 0xc4 spends")
+        node.invalidateblock(last_unlocked)
+        self.assert_lockdown_status(node, "locked_in", "locked_in")
+        self.assert_c4_allowed(node, c4_evicted, True)
+        node.reconsiderblock(last_unlocked)
+        self.assert_c4_allowed(node, c4_evicted, False)
+
+        self.log.info("A tripping block signals both deployments, and both active together trip the wire as either alone")
+        node.invalidateblock(start_hash)
+        trigger_tx, _ = self.spend(trigger, "trigger")
+        trip_hash = self.generateblock(node, wallet.get_address(), [trigger_tx.serialize().hex()], sync_fun=self.no_op)["hash"]
+        version = node.getblockheader(trip_hash)["version"]
+        assert_equal(version & TRIP_SIGNAL, TRIP_SIGNAL)
+        assert version & (1 << LOCKDOWN_BIT)
+        self.advance_to(node, 2 * PERIOD - 1, sync_fun=self.no_op)
+        self.assert_lockdown_status(node, "started", "locked_in")
+        self.assert_trip_status(node, "started", "locked_in")
+        assert_equal(self.lockdown_deployment(node)["bip9"]["statistics"]["count"], PERIOD)
+        self.advance_to(node, 3 * PERIOD - 2, sync_fun=self.no_op)
+        c4_tx, _ = self.spend(coins[2], "c4")
+        self.assert_c4_allowed(node, c4_tx, True)
+        self.generate(node, 1, sync_fun=self.no_op)
+        self.assert_lockdown_status(node, "locked_in", "active")
+        self.assert_trip_status(node, "locked_in", "active")
+        self.assert_c4_allowed(node, c4_tx, False)
 
 
 if __name__ == '__main__':
